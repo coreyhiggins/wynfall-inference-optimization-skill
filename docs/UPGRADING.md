@@ -1,4 +1,10 @@
-# Upgrade to 2.5.0
+# Upgrade to 2.6.0
+
+Equivalence now requires a reference by default. Capture one on the original
+server with `--write-baseline reference.json` and replay it with `--baseline-file
+reference.json`. Baseline files hold digests and the model ID. Historical
+`--baseline-hash` values retain the older normalized comparison only. See
+[quality checks](../skills/wynfall-inference-opt/references/quality-parity.md).
 
 The public package keeps the skill ID `wynfall-inference-opt`. It reads the same
 installer manifest as previous managed versions. GitHub supplies the package

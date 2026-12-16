@@ -609,6 +609,50 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(data["unallowed_skips"], [])
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
+    def test_strict_parity_reference_and_changed_answer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(self.tmp, "configs", "mock.json")
+            panel = Path(tmp, "cases.json")
+            ref = Path(tmp, "reference.json")
+            out = Path(tmp, "result.json")
+            case = {"prompt": "Only say READY. Case 91", "expected": "READY"}
+            panel.write_text(json.dumps([case]))
+            def execute(*options, expect=0):
+                run("gate.py", "--config", cfg, "--context", "2000", "--parity-panel", panel,
+                    "--out", out, *options, cwd=tmp, expect=expect)
+                return json.loads(out.read_text())
+            self.assertIn("equivalence", execute(expect=1)["unallowed_skips"])
+            self.assertFalse(execute("--write-baseline", ref)["parity_verified"])
+            self.assertNotIn("READY", ref.read_text())
+            self.assertTrue(execute("--baseline-file", ref)["parity_verified"])
+            before = ref.read_bytes()
+            execute("--write-baseline", ref, expect=2)
+            self.assertEqual(ref.read_bytes(), before)
+            panel.write_text(json.dumps([dict(case, prompt="READY. Case 92")]))
+            self.assertFalse(execute("--baseline-file", ref, expect=1)["parity_verified"])
+            panel.write_text(json.dumps([case]))
+            data = json.loads(ref.read_text())
+            data["answers"] = ["0" * 64]
+            ref.write_text(json.dumps(data))
+            failed = execute("--baseline-file", ref, expect=1)
+            self.assertEqual(next(g["changed_cases"] for g in failed["gates"]
+                                  if g["gate"] == "equivalence"), [1])
+            self.assertFalse(failed["parity_verified"])
+
+    def test_bad_reference_is_never_promoted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(self.tmp, "configs", "mock.json")
+            ref = Path(tmp, "new.json")
+            panel = Path(tmp, "panel.json")
+            for cases in ([], [{"prompt": "READY", "expected": "wrong"}],
+                          [{"prompt": "READY"}] * 2):
+                panel.write_text(json.dumps(cases))
+                run("gate.py", "--config", cfg, "--context", "2000", "--parity-panel", panel,
+                    "--write-baseline", ref, cwd=tmp, expect=1)
+                self.assertFalse(ref.exists())
+            run("gate.py", "--config", cfg, "--write-baseline", ref, cwd=tmp, expect=1)
+            self.assertFalse(ref.exists())
+
     def test_gate_rejects_unallowed_skips(self):
         cfg = json.loads(Path(self.tmp, "configs", "mock.json").read_text())
         cfg["name"] = "gate2"

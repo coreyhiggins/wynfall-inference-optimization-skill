@@ -123,8 +123,18 @@ python3 skills/wynfall-inference-opt/scripts/bench.py run base.json --label afte
 ```sh
 python3 skills/wynfall-inference-opt/scripts/compare.py --candidate trial --controls before,after --target open_loop.ttft_p95_ms
 python3 skills/wynfall-inference-opt/scripts/report.py --baseline before --candidate trial --out REPORT.md
-python3 skills/wynfall-inference-opt/scripts/gate.py --config candidate.json --context 32768 --soak 4 --out gates.json
 ```
+
+### Did the answers change?
+
+Capture a reference while the original server is running. After switching to the candidate, replay the same prompts. Substitute the context and concurrency your workload needs.
+
+```sh
+python3 skills/wynfall-inference-opt/scripts/gate.py --config base.json --context 32768 --write-baseline reference.json --out control.json
+python3 skills/wynfall-inference-opt/scripts/gate.py --config candidate.json --context 32768 --baseline-file reference.json --soak 4 --out gates.json
+```
+
+Check `parity_verified` in the candidate report. The [quality guide](skills/wynfall-inference-opt/references/quality-parity.md) shows how to bring your own exact-answer panel, test prefix caching and distinguish a faster response from a shorter or incorrect one.
 
 Scale these examples to the approved budget. For capacity, sweep rates and compare `open_loop.goodput_rps` at matched loads. For solo speed target `c1_decode`. The comparison rejects missing targets, failed runs, incompatible request profiles and regressions beyond the configured band. Exit 2 means investigate. A win still needs task evaluation, memory verification and a sustained soak. [How to interpret the results](skills/wynfall-inference-opt/references/workload-guide.md#read-the-bundled-results).
 

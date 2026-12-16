@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Acceptance gates for a tuned server. Exit 0 only if every required gate passes.
 
-  python3 gate.py --config configs/best.json --context 131072 --out gates.json
-  python3 gate.py --config configs/base.json --write-baseline      # record the equivalence hash
+  python3 gate.py --config configs/best.json --context 131072 --baseline-file base.json
+  python3 gate.py --config configs/base.json --context 131072 --write-baseline base.json
   python3 gate.py --config configs/best.json --baseline-hash abc123
 
 Gates: load, chat, reasoning, tools, structured output, long-context retrieval,
@@ -329,46 +329,86 @@ class Gate:
         return ok_all
 
     def gate_equivalence(self):
-        prompts = [
-            "List the first five prime numbers, comma separated.",
-            "Write one sentence about the sea.",
-            "What is 17 * 23? Answer with the number.",
+        """Compare exact visible completions. Never store prompt or answer text."""
+        args = self.args
+        cases = [
+            {"prompt": "List the first five prime numbers, comma separated."},
+            {"prompt": "Write one sentence about the sea."},
+            {"prompt": "What is 17 * 23? Answer with the number."},
         ]
         try:
-            texts = []
-            for p in prompts:
-                r = self.chat([{"role": "user", "content": p}], 48, temperature=0.0)
-                if not r["text"].strip() or r["finish"] != "stop":
-                    raise ValueError("empty or unfinished greedy response")
-                texts.append(r["text"].strip())
-        except Exception as e:
-            self.record("equivalence", "fail", f"{type(e).__name__}: {e}")
+            if args.parity_panel:
+                with open(args.parity_panel, encoding="utf-8-sig") as f:
+                    cases = json.load(f)
+            if not isinstance(cases, list) or not cases:
+                raise ValueError("parity panel needs at least one case")
+            for i, case in enumerate(cases):
+                if (not isinstance(case, dict) or set(case) - {"prompt", "expected"}
+                        or not isinstance(case.get("prompt"), str) or not case["prompt"].strip()
+                        or ("expected" in case and (not isinstance(case["expected"], str)
+                                                    or not case["expected"].strip()))):
+                    raise ValueError(f"invalid parity case {i + 1}")
+            if len({case["prompt"] for case in cases}) != len(cases):
+                raise ValueError("duplicate parity prompts")
+            if not self.model:
+                raise ValueError("set the served model ID")
+            extra = self.cfg.get("extra_body", {})
+            if set(extra) & {"messages", "model", "temperature", "max_tokens", "stream", "n"}:
+                raise ValueError("extra_body overrides a controlled parity field")
+
+            def digest(value):
+                raw = json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
+                return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+            profile = digest([self.model, cases, args.parity_tokens, extra, 0.0])
+            baseline = None
+            if args.baseline_file:
+                with open(args.baseline_file, encoding="utf-8-sig") as f:
+                    baseline = json.load(f)
+                if (not isinstance(baseline, dict) or baseline.get("schema") != 2
+                        or baseline.get("profile") != profile or baseline.get("model") != self.model
+                        or not isinstance(baseline.get("answers"), list)
+                        or len(baseline["answers"]) != len(cases)):
+                    raise ValueError("baseline mismatch: check model, prompts, settings and schema")
+            if not (args.write_baseline or args.baseline_hash or baseline):
+                self.record("equivalence", "skip", "capture a baseline first or pass --baseline-file")
+                return False
+            answers, texts, incorrect = [], [], []
+            for i, case in enumerate(cases, 1):
+                result = self.chat([{"role": "user", "content": case["prompt"]}],
+                                   args.parity_tokens, temperature=0.0)
+                text = result["text"]
+                if not text.strip() or result["finish"] != "stop":
+                    raise ValueError(f"case {i}: empty or unfinished greedy response")
+                if "expected" in case and text != case["expected"]:
+                    incorrect.append(i)
+                answers.append(digest(text))
+                texts.append(text.strip())
+            if incorrect:
+                self.record("equivalence", "fail", f"wrong expected answers at cases {incorrect}")
+                return False
+            if args.write_baseline:
+                # Publish only after all required checks pass, never over an old control.
+                self.pending_baseline = {"schema": 2, "model": self.model,
+                                         "profile": profile, "answers": answers}
+                self.record("equivalence", "pass", f"captured {len(cases)} reference answers",
+                            mode="capture")
+                return True
+            if args.baseline_hash:
+                legacy = hashlib.sha256("\0".join(texts).encode("utf-8")).hexdigest()[:16]
+                ok = legacy == args.baseline_hash
+                self.record("equivalence", "pass" if ok else "fail",
+                            "legacy normalized hash comparison", mode="legacy")
+                return ok
+            changed = [i for i, (old, new) in enumerate(zip(baseline["answers"], answers), 1)
+                       if old != new]
+            self.record("equivalence", "fail" if changed else "pass",
+                        f"{len(cases) - len(changed)}/{len(cases)} exact visible responses",
+                        mode="compare", cases=len(cases), changed_cases=changed, profile=profile)
+            return not changed
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
+            self.record("equivalence", "fail", f"{type(exc).__name__}: {exc}")
             return False
-        digest = hashlib.sha256(
-            "\0".join(texts).encode("utf-8", "replace")
-        ).hexdigest()[:16]
-        if self.args.write_baseline:
-            with open("baseline-hash.json", "w") as f:
-                json.dump(
-                    {"hash": digest, "texts": texts, "model": self.model}, f, indent=2
-                )
-            self.record(
-                "equivalence",
-                "pass",
-                f"baseline hash {digest} written to baseline-hash.json",
-            )
-            return True
-        if not self.args.baseline_hash:
-            self.record("equivalence", "skip", f"no baseline; current hash {digest}")
-            return True
-        ok = digest == self.args.baseline_hash
-        self.record(
-            "equivalence",
-            "pass" if ok else "fail",
-            f"hash {digest} vs baseline {self.args.baseline_hash}. Divergence can be numerics; "
-            "compare logits at the first differing token before calling it a bug",
-        )
-        return ok
 
     def gate_soak(self):
         n = self.args.soak
@@ -548,15 +588,20 @@ def main():
     ap.add_argument("--config")
     ap.add_argument("--context", type=int)
     ap.add_argument("--soak", type=int, help="concurrent full-length requests")
-    ap.add_argument("--baseline-hash")
-    ap.add_argument("--write-baseline", action="store_true")
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument("--baseline-hash", help="legacy normalized hash only")
+    group.add_argument("--baseline-file", help="reference captured by --write-baseline")
+    group.add_argument("--write-baseline", nargs="?", const="baseline-hash.json",
+                       metavar="NEW_FILE", help="capture reference hashes after passing gates")
+    ap.add_argument("--parity-panel", help="JSON list of prompt and optional exact expected answer")
+    ap.add_argument("--parity-tokens", type=int, default=48)
     ap.add_argument("--min-decode", type=float)
     ap.add_argument("--min-prefill", type=float)
     ap.add_argument("--prefill-length", type=int, default=4096)
     ap.add_argument(
         "--allow-skip",
-        default="equivalence,speed,soak",
-        help="comma separated gates whose skip is acceptable; these three only run when their inputs are given",
+        default="speed,soak",
+        help="comma separated gates whose skip is acceptable; default speed,soak",
     )
     ap.add_argument("--scan-secrets", metavar="DIR")
     ap.add_argument("--out", default="gates.json")
@@ -569,6 +614,13 @@ def main():
 
     if not args.config:
         ap.error("--config is required for server checks")
+    if args.parity_tokens < 1 or (args.baseline_hash and args.parity_panel):
+        ap.error("use a positive token limit and a baseline file for custom panels")
+    for source in (args.baseline_file, args.write_baseline, args.parity_panel, args.config):
+        if source and os.path.normcase(os.path.realpath(source)) == os.path.normcase(os.path.realpath(args.out)):
+            ap.error("--out must differ from all input and baseline files")
+    if args.write_baseline and os.path.lexists(args.write_baseline):
+        ap.error("baseline already exists, choose a new path")
     with open(args.config, encoding="utf-8-sig") as f:
         cfg = json.load(f)
     g = Gate(cfg, args)
@@ -593,6 +645,12 @@ def main():
         "ok": "fail" not in statuses and not unallowed,
         "gates": g.results,
     }
+    summary["parity_verified"] = summary["ok"] and any(
+        r.get("mode") == "compare" and r["status"] == "pass" for r in g.results)
+    if summary["ok"] and args.write_baseline and hasattr(g, "pending_baseline"):
+        with open(args.write_baseline, "x", encoding="utf-8") as f:
+            json.dump(g.pending_baseline, f, indent=2)
+        print(f"Reference only, no candidate compared. Saved {args.write_baseline}")
     with open(args.out, "w") as f:
         json.dump(summary, f, indent=2)
     print(

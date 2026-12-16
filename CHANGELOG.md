@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.6.0 - 2026-12-16
+
+- Require an equivalence reference by default. Compare exact visible answers
+  and report which cases changed. Capture hashes without storing raw answers.
+- Accept custom greedy panels with optional expected answers. Reject changed
+  prompts, generation settings, wrong answers and unfinished responses.
+- Document how to verify actual prompt reuse when a recurrent model cannot
+  rewind to an earlier prefix.
+
 ## 2.5.0 - 2026-12-16
 
 - Select a specific accelerator for bandwidth and compute estimates. Preserve

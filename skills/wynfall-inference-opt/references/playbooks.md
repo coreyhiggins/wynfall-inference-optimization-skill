@@ -69,7 +69,7 @@ than the first.
 
 ```bash
 python3 scripts/bench.py run configs/base.json --prefill 4096,32768,131072 --long 131072
-python3 scripts/gate.py --config configs/base.json --context 131072
+python3 scripts/gate.py --config configs/base.json --context 131072 --write-baseline reference.json
 ```
 
 Steps:

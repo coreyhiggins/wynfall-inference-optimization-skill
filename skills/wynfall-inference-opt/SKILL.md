@@ -4,7 +4,7 @@ description: Tune, benchmark or size LLM inference on local devices and clusters
 license: MIT
 metadata:
   requirements: Host profiling needs shell access. Endpoint benchmarks need a compatible server. The bundled harness is Python 3.9+ standard library, plus optional bash or PowerShell wrappers.
-  version: "2.5.0"
+  version: "2.6.0"
   updated: "2026-12-16"
   homepage: https://github.com/coreyhiggins/wynfall-inference-optimization-skill
 ---
@@ -303,8 +303,17 @@ A fast config that cannot answer a question is not a result. Run all gates on
 any candidate you intend to keep or publish:
 
 ```bash
-python3 scripts/gate.py --config configs/best.json --context <ctx> --soak <N> --out gates.json
+python3 scripts/gate.py --config configs/base.json --context 8192 --write-baseline reference.json --out control.json
+python3 scripts/gate.py --config configs/best.json --context 8192 --baseline-file reference.json --soak 2 --out gates.json
 ```
+
+Run the first command against the known-good server before changing it. Use
+the required context and concurrency. Add the same `--parity-panel cases.json`
+and `--parity-tokens 256` to both commands for your own workload. See
+`references/quality-parity.md` for the format, cache experiment and limits.
+Require `parity_verified: true` for a claim about matching answers. Capture,
+skips and legacy hashes cannot establish it. Exact visible text on this panel
+does not establish correctness on unseen tasks or identical logits.
 
 | Gate | Pass condition |
 |---|---|
