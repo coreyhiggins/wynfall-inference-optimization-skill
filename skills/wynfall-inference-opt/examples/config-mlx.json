@@ -1,0 +1,34 @@
+{
+  "name": "mlx-a",
+  "base_url": "http://127.0.0.1:8080",
+  "model": "mlx-community/Qwen3-30B-A3B-4bit",
+  "health_timeout_s": 900,
+  "workload": "chat",
+  "reps": 6,
+  "concurrency": [
+    1,
+    2
+  ],
+  "prefill_lengths": [
+    4096,
+    16384
+  ],
+  "max_tokens": 512,
+  "temperature": 0.6,
+  "require_ac": true,
+  "tags": [
+    "mlx",
+    "apple"
+  ],
+  "manual_start": [
+    "python3",
+    "-m",
+    "mlx_lm.server",
+    "--model",
+    "mlx-community/Qwen3-30B-A3B-4bit",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    "8080"
+  ]
+}

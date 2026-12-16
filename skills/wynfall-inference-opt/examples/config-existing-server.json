@@ -1,0 +1,24 @@
+{
+  "name": "base",
+  "base_url": "http://127.0.0.1:8000",
+  "model": "my-model",
+  "workload": "chat",
+  "reps": 6,
+  "concurrency": [
+    1,
+    2
+  ],
+  "prefill_lengths": [
+    1024
+  ],
+  "max_tokens": 128,
+  "temperature": 0.6,
+  "slo": {
+    "ttft_ms": 1000,
+    "tpot_ms": 50
+  },
+  "require_ac": true,
+  "tags": [
+    "baseline"
+  ]
+}

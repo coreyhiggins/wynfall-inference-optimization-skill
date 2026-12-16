@@ -1,0 +1,48 @@
+{
+  "name": "llamacpp-a",
+  "base_url": "http://127.0.0.1:8080",
+  "model": "local",
+  "health_timeout_s": 300,
+  "workload": "chat",
+  "reps": 6,
+  "concurrency": [
+    1,
+    4
+  ],
+  "prefill_lengths": [
+    4096,
+    6144
+  ],
+  "max_tokens": 512,
+  "temperature": 0.6,
+  "require_ac": true,
+  "tags": [
+    "llamacpp"
+  ],
+  "manual_start": [
+    "llama-server",
+    "-m",
+    "/models/model-Q4_K_M.gguf",
+    "--alias",
+    "local",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    "8080",
+    "-ngl",
+    "99",
+    "-c",
+    "32768",
+    "-b",
+    "2048",
+    "-ub",
+    "512",
+    "-fa",
+    "on",
+    "--parallel",
+    "4",
+    "--cont-batching",
+    "--metrics",
+    "--jinja"
+  ]
+}

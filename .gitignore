@@ -1,4 +1,16 @@
+node_modules/
 __pycache__/
 *.pyc
+.DS_Store
 ledger.jsonl
 runs-*.log
+REPORT.md
+gates.json
+hardware.json
+server.json
+model.json
+ceiling.json
+baseline-hash.json
+configs/
+.venv/
+research/

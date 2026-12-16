@@ -1,0 +1,17 @@
+{
+  "goal": "cut TTFT p95 and raise c4 aggregate for an agentic coding workload",
+  "engine": "vllm",
+  "base_url": "http://127.0.0.1:8000",
+  "model": "qwen3-30b-a3b",
+  "hardware": "1x RTX 3090 24 GiB, discrete",
+  "memory_cap_gib": 22,
+  "context_required": 32768,
+  "concurrency_required": 4,
+  "quality_policy": "lossless",
+  "deadline_minutes": 240,
+  "targets": {
+    "c1_decode": 70,
+    "prefill_32768": 900
+  },
+  "notes": "system prompt is 12K tokens and identical every turn; prefix reuse should be high"
+}

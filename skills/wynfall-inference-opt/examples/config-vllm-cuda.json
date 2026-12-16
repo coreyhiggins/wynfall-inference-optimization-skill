@@ -1,0 +1,37 @@
+{
+  "name": "vllm-a",
+  "base_url": "http://127.0.0.1:8000",
+  "model": "qwen3-30b-a3b",
+  "launch": [
+    "docker", "run", "-d", "--name", "llm", "--gpus", "all",
+    "--shm-size", "16g", "-p", "127.0.0.1:8000:8000",
+    "-v", "/models:/models:ro", "-v", "/cache/vllm-a:/root/.cache",
+    "vllm/vllm-openai@sha256:REPLACE_WITH_DIGEST",
+    "--model", "/models/qwen3-30b-a3b",
+    "--served-model-name", "qwen3-30b-a3b",
+    "--max-model-len", "131072",
+    "--max-num-seqs", "8",
+    "--max-num-batched-tokens", "8192",
+    "--gpu-memory-utilization", "0.92",
+    "--kv-cache-dtype", "fp8",
+    "--enable-prefix-caching",
+    "--safetensors-load-strategy", "eager"
+  ],
+  "stop": [
+    "bash", "-c",
+    "curl -s -X POST localhost:8000/v1/completions -H 'Content-Type: application/json' -d '{\"model\":\"qwen3-30b-a3b\",\"prompt\":\"\",\"max_tokens\":1}' >/dev/null 2>&1; docker stop -t 90 llm; docker rm -f llm"
+  ],
+  "health_timeout_s": 1200,
+  "workload": "chat",
+  "reps": 6,
+  "concurrency": [1, 4, 8],
+  "prefill_lengths": [4096, 32768],
+  "long_context": 131072,
+  "max_tokens": 512,
+  "temperature": 0.6,
+  "extra_body": {"chat_template_kwargs": {"enable_thinking": false}},
+  "memory": {"cap_gib": 46, "probe": ["bash", "scripts/mem.sh", "llm"]},
+  "measure_power": true,
+  "require_ac": true,
+  "tags": ["vllm", "cuda", "fp8-kv"]
+}

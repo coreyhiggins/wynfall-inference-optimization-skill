@@ -1,0 +1,51 @@
+{
+  "name": "wynfall-inference-opt",
+  "version": "2.4.0",
+  "description": "Measure and tune LLM inference across engines with workload-specific benchmarks, quality gates and an agent skill installer.",
+  "type": "module",
+  "bin": {
+    "wynfall-inference-opt": "bin/install.mjs",
+    "wio": "bin/install.mjs"
+  },
+  "files": [
+    "bin",
+    "lib",
+    "skills",
+    "docs",
+    "install.ps1",
+    "install.sh",
+    "PROMPT.md",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test tests/install.test.mjs",
+    "test:py": "python tests/test_scripts.py",
+    "install:all": "node bin/install.mjs install --all",
+    "doctor": "node bin/install.mjs doctor"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/coreyhiggins/wynfall-inference-optimization-skill.git"
+  },
+  "keywords": [
+    "llm",
+    "inference",
+    "optimisation",
+    "optimization",
+    "vllm",
+    "sglang",
+    "llama.cpp",
+    "tensorrt-llm",
+    "quantization",
+    "speculative-decoding",
+    "benchmark",
+    "agent-skill"
+  ],
+  "license": "MIT"
+}

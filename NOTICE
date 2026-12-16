@@ -1,0 +1,21 @@
+# Attribution
+
+`wynfall-inference-opt` is a derivative work.
+
+The skill structure, the hill-climb method, the ceiling arithmetic, the measurement
+methodology and the original `bench.py`, `ceiling.py`, `queue.sh` and `mem.sh`
+scripts come from **inference-optimisation-skill** by Sybil Solutions contributors,
+MIT licensed:
+
+    https://github.com/sybil-solutions/inference-optimisation-skill
+
+Copyright (c) 2026 Sybil Solutions contributors.
+
+Version 2 rebuilds the skill around a wider hardware, model and engine surface,
+adds a cross-platform installer for many agent harnesses, adds hardware probing,
+model inspection, acceptance gates, statistical comparison, richer benchmarking
+and a dated survey of inference methods. Those additions are:
+
+    Copyright (c) 2026 Wynfall Studios, LLC
+
+Both are released under the MIT licence in `LICENSE`.

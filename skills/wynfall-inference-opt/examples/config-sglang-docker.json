@@ -1,0 +1,38 @@
+{
+  "name": "sglang-a",
+  "base_url": "http://127.0.0.1:8000",
+  "model": "my-model",
+  "launch": [
+    "docker", "run", "-d", "--name", "llm", "--device", "/dev/dri",
+    "--shm-size", "16g", "-p", "127.0.0.1:8000:8000",
+    "-v", "/models:/models:ro", "-v", "/cache/sglang-a:/root/.cache",
+    "sglang-xpu@sha256:REPLACE_WITH_DIGEST",
+    "python3", "-m", "sglang.launch_server",
+    "--model-path", "/models",
+    "--served-model-name", "my-model",
+    "--host", "0.0.0.0", "--port", "8000",
+    "--context-length", "262144",
+    "--max-running-requests", "4",
+    "--chunked-prefill-size", "4096",
+    "--mem-fraction-static", "0.88",
+    "--speculative-algorithm", "NEXTN",
+    "--speculative-num-steps", "1",
+    "--speculative-eagle-topk", "1",
+    "--speculative-num-draft-tokens", "2"
+  ],
+  "stop": [
+    "bash", "-c",
+    "curl -s -X POST localhost:8000/abort_request -H 'Content-Type: application/json' -d '{\"abort_all\":true}' >/dev/null 2>&1; sleep 5; docker stop -t 90 llm; docker rm -f llm"
+  ],
+  "health_timeout_s": 1200,
+  "workload": "chat",
+  "reps": 6,
+  "concurrency": [1, 4],
+  "prefill_lengths": [4096, 32768],
+  "max_tokens": 512,
+  "temperature": 0.6,
+  "extra_body": {"chat_template_kwargs": {"enable_thinking": false}},
+  "memory": {"cap_gib": 46, "probe": ["sudo", "-n", "bash", "scripts/mem.sh", "llm", "unified"], "interval_s": 3},
+  "require_ac": true,
+  "tags": ["sglang", "intel-xpu", "mtp"]
+}

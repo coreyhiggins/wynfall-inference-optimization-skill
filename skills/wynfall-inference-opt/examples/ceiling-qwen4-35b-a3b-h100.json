@@ -1,0 +1,30 @@
+{
+  "name": "qwen4-35b-a3b-fp8-h100",
+  "bandwidth_gbs": 3350,
+  "peak_tflops": 989,
+  "mfu": 0.45,
+  "bw_efficiency": 0.85,
+  "quantization": "FP8",
+  "dense_gb": 3.2,
+  "experts_gb": 27.0,
+  "top_k": 8,
+  "n_experts": 256,
+  "lm_head_gb": 0.51,
+  "embed_gb": 0.51,
+  "extra_resident_gb": 20.0,
+  "active_params_b": 3.0,
+  "attn_layers": 10,
+  "attn_heads": 16,
+  "head_dim": 256,
+  "kv_bytes_per_token": 10240,
+  "sparse_attn_token_cap": 2048,
+  "indexer_bytes_per_token": 2048,
+  "contexts": [4096, 32768, 262144, 1048576],
+  "concurrency": [1, 8, 32],
+  "spec": [
+    {"drafts": 0, "accept": 1.0},
+    {"drafts": 3, "accept": 2.25}
+  ],
+  "cap_gib": 80,
+  "note": "Planning example from the published Qwen4-35B-A3B card, not a measurement. 40 layers: 30 Gated DeltaNet layers keep a fixed-size recurrent state and no KV; only the 10 Qwen Sparse Attention layers keep KV. KV = 10 x 2 x 2 kv heads x 256 dim x 1 byte (FP8) = 10240 B/token. sparse_attn_token_cap 2048 is the published block budget (512 blocks x 4 tokens); it caps what a query reads, not what is stored. extra_resident_gb is the roughly 20B N-gram embedding table, which stays resident but is not read in full each step. Dense and experts are rounded planning figures at FP8; replace them with model_inspect.py output for a real decision. On a 12 GB card this checkpoint plus its table does not fit at all; the capacity row reports that honestly."
+}
