@@ -15,6 +15,8 @@ import json
 import statistics
 import sys
 
+# Running inside an approved skill folder must not change its contents.
+sys.dont_write_bytecode = True
 from compare import LOAD_METRICS, load, profile
 
 PREF = "prefill_"

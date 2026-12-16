@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Theoretical ceilings for decode, prefill, KV capacity and startup.
+"""Planning estimates for decode, prefill and KV capacity.
 
   python3 ceiling.py model.json [hardware.json] --brief brief.json
   python3 ceiling.py model.json --bandwidth 936 --peak-tflops 71 --cap-gib 46
@@ -12,10 +12,9 @@ concurrency) and the output of model_inspect.py and probe.py.
 Sparse attention models (Qwen4 QSA, DeepSeek DSA class) cap the tokens each
 query attends to. Set "sparse_attn_token_cap" in the model JSON (for example
 2048) and the decode and prefill rows use the capped context instead of the
-full window, which is the single biggest capacity correction for those models.
+full window. Storage still scales with retained context.
 
-Prints a feasibility verdict for every target in the brief, so an unreachable
-goal is named before any tuning starts.
+Prints estimates for supported targets when the required inputs are available.
 """
 
 from __future__ import annotations
@@ -115,6 +114,10 @@ def normalise(model, hardware, brief, args):
                         else pick(model, "runtime_gib", default=2.0))
     m["required_context"] = int(pick(brief, "context_required", default=0) or 0)
     m["required_concurrency"] = int(pick(brief, "concurrency_required", default=0) or 0)
+    if not all(type(x) is int and x > 0 for x in (*m["contexts"], *m["concurrency"])):
+        sys.exit("contexts and concurrency must be positive integers")
+    if min(m["required_context"], m["required_concurrency"], m["cap_gib"], m["runtime_gib"]) < 0:
+        sys.exit("capacity inputs cannot be negative")
     m["targets"] = brief.get("targets") or {}
     for key in ("c1_decode", "target_c1_decode", "decode"):
         if key in brief and "c1_decode" not in m["targets"]:
@@ -249,10 +252,8 @@ def run(m, as_json=False):
             out["capacity"].append({"context": ctx, **c})
 
     # Feasibility verdicts
-    c1 = next(
-        (r for r in out["decode"] if r["concurrency"] == 1 and r["drafts"] == 0), None
-    )
-    c1_rate = c1["by_context"].get("4096") if c1 else None
+    target_context = m["required_context"] or m["contexts"][0]
+    c1_rate = decode_rate(m, 0, 1, target_context, 1)
     target_c1 = m["targets"].get("c1_decode")
     if target_c1 and c1_rate:
         pct = 100 * float(target_c1) / c1_rate if c1_rate else 0
@@ -260,16 +261,17 @@ def run(m, as_json=False):
             {
                 "target": "c1_decode",
                 "value": float(target_c1),
-                "ceiling": c1_rate,
+                "context": target_context,
+                "ceiling": round(c1_rate, 1),
                 "percent_of_ceiling": round(pct, 1),
                 "feasible": pct <= 100,
                 "message": (
-                    f"c1 decode target {target_c1} tok/s is {pct:.0f}% of the practical ceiling "
-                    f"({c1_rate} tok/s)"
+                    f"c1 decode target {target_c1} tok/s at {target_context} tokens is {pct:.0f}% of the estimate "
+                    f"({c1_rate:.1f} tok/s without drafting)"
                     + (
                         ""
                         if pct <= 100
-                        else ", above this estimate without drafting. Recheck assumptions and alternatives"
+                        else ", above this estimate. Recheck assumptions and alternatives"
                     )
                 ),
             }

@@ -187,6 +187,13 @@ class Gate:
             self.record("tools", "fail", "model did not emit a tool call")
             return False
         name = (calls[0].get("function") or {}).get("name")
+        try:
+            arguments = json.loads((calls[0].get("function") or {}).get("arguments", ""))
+        except (TypeError, ValueError):
+            arguments = None
+        if len(calls) != 1 or not calls[0].get("id") or arguments != {"user": "ada"}:
+            self.record("tools", "fail", "expected a single call with ID and user ada")
+            return False
         if name != "lookup_code":
             self.record("tools", "fail", f"called {name!r} instead of lookup_code")
             return False
@@ -203,7 +210,7 @@ class Gate:
         )
         try:
             r2 = self.chat(messages, 120)
-            ok = "ZXCV1234" in r2["text"]
+            ok = "ZXCV1234" in r2["text"] and r2["finish"] == "stop"
             self.record(
                 "tools",
                 "pass" if ok else "fail",

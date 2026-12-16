@@ -132,6 +132,7 @@ class CeilingTests(unittest.TestCase):
             data = json.loads(proc.stdout)
             verdicts = {v["target"]: v for v in data["verdicts"]}
             self.assertIn("c1_decode", verdicts)
+            self.assertEqual(verdicts["c1_decode"]["context"], 262144)
             verdict = verdicts["c1_decode"]
             self.assertEqual(verdict["feasible"], verdict["percent_of_ceiling"] <= 100)
             self.assertIn("capacity", verdicts)
@@ -522,6 +523,11 @@ class HarnessTests(unittest.TestCase):
         self.assertFalse(g.gate_context())
         self.assertEqual(g.doc_scale, 1)
         self.assertEqual(g.chat.call_count, 3)
+        g.chat = Mock(return_value={"message": {"tool_calls": [{"id": "1", "function": {
+            "name": "lookup_code", "arguments": json.dumps({"user": "different"})
+        }}]}})
+        self.assertFalse(g.gate_tools())
+        self.assertEqual(g.chat.call_count, 1)
 
     def test_template_never_stops_a_server(self):
         with tempfile.TemporaryDirectory() as temp:
