@@ -109,6 +109,21 @@ class CeilingTests(unittest.TestCase):
             self.assertEqual(data["capacity"][0]["per_stream_gib"], 2)
             self.assertAlmostEqual(data["capacity"][0]["usable_gib"], 4.17)
 
+    def test_draft_residency_changes_capacity(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp, "model.json")
+            model = {"cap_gib": 10, "runtime_gib": 2, "contexts": [4096],
+                     "kv_bytes_per_token": 262144}
+            path.write_text(json.dumps(model))
+            base = json.loads(run("ceiling.py", str(path), "--json").stdout)
+            self.assertIn("target only", base["assumptions"]["capacity_scope"])
+            self.assertEqual(base["capacity"][0]["streams"], 8)
+            model["draft_kv_bytes_per_token"] = 262144
+            path.write_text(json.dumps(model))
+            trial = json.loads(run("ceiling.py", str(path), "--json", "--draft-reserve-gib", "2").stdout)
+            self.assertEqual(trial["capacity"][0]["streams"], 3)
+            self.assertEqual(trial["capacity"][0]["per_stream_gib"], 2)
+
     def test_brief_verdict(self):
         with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
             json.dump(

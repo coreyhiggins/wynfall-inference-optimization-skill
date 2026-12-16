@@ -13,6 +13,9 @@
 - Compare each control independently, require six runs per label, include
   goodput and tail latency, reject incomplete or flagged evidence, and report
   medians for named pairs. Start fresh ledgers for schema 3.
+- Correct bandwidth units, tied embeddings, model efficiency overrides and
+  per-stream state in capacity estimates. Account for indexer storage and
+  optional draft weight and cache reservations.
 - Verify model identity, actual context usage and visible answers. Use
   [the upgrade guide](docs/UPGRADING.md) for older installs and ledgers.
 

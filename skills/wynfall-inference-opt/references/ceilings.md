@@ -150,6 +150,16 @@ ttft_floor    = tokenise + queue + one forward pass (weight read at that context
 - A warm prefix cache removes almost all prefill. A fast second turn is a cache
   hit, not a faster kernel, so report cold and warm separately.
 
+### Speculative memory reservation
+
+A depth sweep predicts traffic. It cannot tell how much additional memory a
+drafter keeps resident. Capacity defaults to the target alone. For a separate
+drafter set `--draft-reserve-gib` for incremental weights and fixed workspace,
+and set `draft_kv_bytes_per_token` in the model JSON for incremental cache
+storage per retained target token. For a fixed-size draft window, reserve its
+peak over the requested streams in the fixed budget instead. Count shared
+weights once. Re-run with the drafter off, then verify both peaks at load.
+
 ## 5. Worked example: a sparse-attention hybrid MoE on one H100-class card
 
 Planning figures, not a measurement. The point is where the terms go, and which

@@ -88,6 +88,13 @@ def normalise(model, hardware, brief, args):
     m["extra_resident_gb"] = float(pick(model, "extra_resident_gb", default=0.0) or 0.0)
     m["quantization"] = pick(model, "quantization", default=None)
     m["state_gib"] = gib(pick(model, "state_gb", default=0.0))
+    # Per-step traffic is not the drafter's resident footprint. Shared heads
+    # can already be in the target weights. Charge only incremental storage.
+    m["draft_reserve_gib"] = (args.draft_reserve_gib if args.draft_reserve_gib is not None
+                              else pick(model, "draft_reserve_gib", default=0.0))
+    m["draft_kv_bytes_per_token"] = int(pick(model, "draft_kv_bytes_per_token", default=0))
+    if m["draft_reserve_gib"] < 0 or m["draft_kv_bytes_per_token"] < 0:
+        sys.exit("draft memory inputs cannot be negative")
     m["draft_layer_gib"] = gib(pick(model, "draft_layer_gb", default=0.0))
     m["draft_head_gib"] = gib(pick(model, "draft_head_gb", default=0.0))
     m["extra_flops_per_token"] = float(
@@ -186,14 +193,15 @@ def capacity(m, ctx):
     # Tables that stay resident but are not per-token weights: a large N-gram
     # embedding table (Qwen4 class) belongs here, not in dense_gb.
     weights += gib(m.get("extra_resident_gb", 0.0))
-    usable = m["cap_gib"] - weights - m["runtime_gib"]
+    usable = m["cap_gib"] - weights - m["runtime_gib"] - m["draft_reserve_gib"]
     if usable <= 0:
         return {
             "usable_gib": round(usable, 2),
             "streams": 0.0,
             "note": "weights exceed the cap",
         }
-    stored = m["kv_bytes_per_token"] + m["indexer_bytes_per_token"]
+    stored = (m["kv_bytes_per_token"] + m["indexer_bytes_per_token"]
+              + m["draft_kv_bytes_per_token"])
     per_stream = stored * ctx / 2**30 + m["state_gib"]
     return {
         "usable_gib": round(usable, 2),
@@ -220,6 +228,10 @@ def run(m, as_json=False):
             "mfu": m["mfu"],
             "memory_cap_gib": m["cap_gib"] or None,
             "runtime_reserve_gib": m["runtime_gib"],
+            "draft_reserve_gib": m["draft_reserve_gib"],
+            "draft_kv_bytes_per_token": m["draft_kv_bytes_per_token"],
+            "capacity_scope": ("includes specified draft overhead" if m["draft_reserve_gib"]
+                               or m["draft_kv_bytes_per_token"] else "target only, no extra draft memory"),
             "kv_bytes_per_token": m["kv_bytes_per_token"],
             "sparse_attn_token_cap": m.get("sparse_attn_token_cap") or None,
             "indexer_bytes_per_token": m.get("indexer_bytes_per_token") or None,
@@ -306,7 +318,8 @@ def run(m, as_json=False):
                     "feasible": ok,
                     "message": (
                         f"{m['required_concurrency']} streams at {m['required_context']} tokens "
-                        f"{'fit' if ok else 'do not fit'} ({c['streams']} fit, {c['usable_gib']} GiB usable)"
+                        f"{'fit' if ok else 'do not fit'} ({c['streams']} fit, {c['usable_gib']} GiB usable, "
+                        f"{out['assumptions']['capacity_scope']})"
                     ),
                 }
             )
@@ -354,7 +367,7 @@ def run(m, as_json=False):
         print(f"  {row['context'] // 1024:>4}K {fmt(row['tok_s']):>10}")
 
     if out["capacity"]:
-        print("\nKV capacity under the cap:")
+        print("\nKV capacity under the cap (" + out["assumptions"]["capacity_scope"] + "):")
         for row in out["capacity"]:
             if "per_stream_gib" not in row:
                 print(
@@ -409,6 +422,7 @@ def main():
         help="prefill model FLOPs utilisation (default 0.5)",
     )
     ap.add_argument("--cap-gib", type=float)
+    ap.add_argument("--draft-reserve-gib", type=float, help="additional resident draft weights and workspace in GiB")
     ap.add_argument("--runtime-gib", type=float, help="runtime reserve in GiB (default 2)")
     ap.add_argument("--contexts", type=lambda s: [int(x) for x in s.split(",")])
     ap.add_argument("--concurrency", type=lambda s: [int(x) for x in s.split(",")])
