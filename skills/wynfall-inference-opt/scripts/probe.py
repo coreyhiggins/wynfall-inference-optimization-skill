@@ -15,7 +15,7 @@ Collected without PyTorch:
   power source.
 
 Estimates, marked "estimated":
-  bandwidth and peak FLOPs from a device-name table when no benchmark is possible.
+  bandwidth from a full SKU match when no benchmark is possible.
 """
 
 from __future__ import annotations
@@ -143,43 +143,32 @@ def on_ac():
 
 # ------------------------------------------------------------------ vendors
 
-NAME_TABLE = [
-    # (regex, bandwidth GB/s, bf16 TFLOPS, memory GiB hint)
-    (r"5090", 1792, 210, 32),
-    (r"5080", 960, 113, 16),
-    (r"5070\s*Ti", 896, 90, 16),
-    (r"4090", 1008, 165, 24),
-    (r"4080", 717, 97, 16),
-    (r"4070\s*Ti", 504, 66, 12),
-    (r"4070", 504, 58, 12),
-    (r"3090", 936, 71, 24),
-    (r"3080", 760, 60, 10),
-    (r"A100", 2039, 312, 80),
-    (r"H100", 3350, 989, 80),
-    (r"H200", 4800, 989, 141),
-    (r"B200", 8000, 2250, 180),
-    (r"GB200", 8000, 2500, 186),
-    (r"RTX PRO 6000", 1792, 210, 96),
-    (r"MI300X", 5300, 1300, 192),
-    (r"MI325X", 6000, 1300, 256),
-    (r"MI350", 8000, 2300, 288),
-    (r"Arc\s*B580", 456, 24, 12),
-    (r"Arc\s*B390", 153.6, 36, 32),
-    (r"M4\s*Max", 546, 34, 128),
-    (r"M4\s*Pro", 273, 17, 64),
-    (r"M4", 120, 8.5, 32),
-    (r"M3\s*Ultra", 800, 55, 192),
-    (r"M3\s*Max", 400, 28, 96),
-    (r"M3", 100, 7, 24),
-    (r"M2\s*Ultra", 800, 55, 192),
-]
+# Only use full SKU matches. A family name can denote multiple memory buses,
+# power classes and capacities. Neither installed memory nor BF16 is inferred.
+BANDWIDTH_GBS = {
+    "geforce rtx 5090": 1792, "geforce rtx 5080": 960,
+    "geforce rtx 5070 ti": 896, "geforce rtx 4090": 1008,
+    "geforce rtx 4080": 717, "geforce rtx 4070 ti": 504,
+    "geforce rtx 3090": 936, "h100 80gb hbm3": 3350,
+    "a100-sxm4-80gb": 2039, "instinct mi300x": 5300,
+    "instinct mi325x": 6000, "arc b580 graphics": 456,
+}
+
+
+def canonical(name):
+    return re.sub(r"^(nvidia|amd|intel)\s+", "", " ".join(name.casefold().split()))
 
 
 def estimate(name):
-    for pattern, bw, flops, mem in NAME_TABLE:
-        if re.search(pattern, name, re.I):
-            return bw, flops, mem
-    return None, None, None
+    return BANDWIDTH_GBS.get(canonical(name)), None, None
+
+
+def memory_type(vendor, name):
+    if vendor == "apple" or "gb10" in name.lower():
+        return "unified"
+    if vendor == "nvidia" or re.search(r"\b(mi\d{3}\w*|arc\s+[ab]\d{3})\b", name, re.I):
+        return "discrete"
+    return "unknown"
 
 
 def nvidia():
@@ -193,10 +182,16 @@ def nvidia():
             "--format=csv,noheader,nounits",
         ]
     )
+    # Older drivers can reject the whole query for a single unsupported field.
+    if not out.strip():
+        out = run(["nvidia-smi", "--query-gpu=index,name,memory.total,memory.used,driver_version",
+                   "--format=csv,noheader,nounits"])
     devs = []
     for line in out.strip().splitlines():
         parts = [p.strip() for p in line.split(",")]
-        if len(parts) < 9:
+        if len(parts) == 5:
+            parts.extend([None] * 4)
+        if len(parts) < 9 or not parts[0].isdigit():
             continue
         try:
             mem_gib = round(float(parts[2]) / 1024, 1)
@@ -209,7 +204,7 @@ def nvidia():
                 "index": int(parts[0]),
                 "name": parts[1],
                 "memory_gib": mem_gib,
-                "memory_type": "discrete",
+                "memory_type": memory_type("nvidia", parts[1]),
                 "driver": parts[4],
                 "compute_capability": parts[5],
                 "power_limit_w": parts[6],
@@ -239,9 +234,7 @@ def rocm():
         if not isinstance(info, dict):
             continue
         name = info.get("Card series") or info.get("Card SKU") or "AMD GPU"
-        total = info.get("VRAM Total Memory (B)") or info.get(
-            "VRAM Total Used Memory (B)"
-        )
+        total = info.get("VRAM Total Memory (B)")
         try:
             mem_gib = round(int(total) / 2**30, 1) if total else None
         except Exception:
@@ -253,7 +246,7 @@ def rocm():
                 "index": key,
                 "name": name,
                 "memory_gib": mem_gib,
-                "memory_type": "discrete",
+                "memory_type": memory_type("amd", name),
                 "bandwidth_gbs": bw,
                 "bandwidth_source": "estimated" if bw else "unknown",
                 "peak_tflops_bf16": flops,
@@ -268,7 +261,7 @@ def rocm():
                     "vendor": "amd",
                     "index": str(i),
                     "name": line.strip(),
-                    "memory_type": "discrete",
+                    "memory_type": "unknown",
                 }
             )
     return devs
@@ -288,7 +281,7 @@ def intel():
                         "vendor": "intel",
                         "index": entry.get("device_id"),
                         "name": name,
-                        "memory_type": "unified",
+                        "memory_type": memory_type("intel", name),
                         "bandwidth_gbs": bw,
                         "bandwidth_source": "estimated" if bw else "unknown",
                         "peak_tflops_bf16": flops,
@@ -301,26 +294,25 @@ def intel():
         out = run(["clinfo"], timeout=30)
         for m in re.finditer(r"Device Name\s+(.+)", out):
             name = m.group(1).strip()
+            if not re.search(r"intel|arc", name, re.I) or "cpu" in name.lower():
+                continue
             bw, flops, _ = estimate(name)
             devs.append(
                 {
-                    "vendor": "intel"
-                    if re.search(r"intel|arc", name, re.I)
-                    else "other",
+                    "vendor": "intel",
                     "name": name,
-                    "memory_type": "unknown",
+                    "memory_type": memory_type("intel", name),
                     "bandwidth_gbs": bw,
                     "bandwidth_source": "estimated" if bw else "unknown",
                     "peak_tflops_bf16": flops,
                     "flops_source": "estimated" if flops else "unknown",
                 }
             )
-            break
     return devs
 
 
 def apple():
-    if sys.platform != "darwin":
+    if sys.platform != "darwin" or platform.machine() != "arm64":
         return []
     out = run(["system_profiler", "SPDisplaysDataType", "-json"], timeout=40)
     devs = []
@@ -363,7 +355,7 @@ def apple():
 # --------------------------------------------------------------------- torch
 
 
-def torch_probe(device_pref="auto"):
+def torch_probe(device_pref="auto", index=0):
     """Measure copy bandwidth and GEMM. Returns (devices, notes)."""
     notes = []
     try:
@@ -383,15 +375,20 @@ def torch_probe(device_pref="auto"):
     if hasattr(torch, "xpu") and torch.xpu.is_available():
         kinds.append("xpu")
     if device_pref != "auto":
-        kinds = [device_pref] if device_pref in kinds else kinds
+        kinds = [device_pref] if device_pref in kinds else []
     if not kinds:
-        notes.append("torch found but no accelerator backend is available")
+        notes.append("requested torch accelerator backend unavailable")
         return [], notes
 
     for kind in kinds:
         try:
-            dev = torch.device(kind if kind != "cuda" else "cuda:0")
-            count = torch.cuda.device_count() if kind == "cuda" else 1
+            count = 1 if kind == "mps" else getattr(torch, kind).device_count()
+            if index >= count:
+                notes.append(f"{kind}:{index} unavailable ({count} visible)")
+                continue
+            dev = torch.device(kind if kind == "mps" else f"{kind}:{index}")
+            vendor = {"cuda": "amd" if getattr(torch.version, "hip", None) else "nvidia",
+                      "mps": "apple", "xpu": "intel"}[kind]
             dtype = torch.bfloat16
             try:
                 if kind == "mps":
@@ -405,6 +402,8 @@ def torch_probe(device_pref="auto"):
             a = torch.empty(n, dtype=dtype, device=dev)
             b = torch.empty(n, dtype=dtype, device=dev)
             a.fill_(1.0)
+            b.copy_(a)
+            sync(torch, dev)
             best_bw = 0.0
             for _ in range(4):
                 t0 = time.perf_counter()
@@ -420,6 +419,8 @@ def torch_probe(device_pref="auto"):
                 try:
                     x = torch.randn(size, size, dtype=dtype, device=dev)
                     y = torch.randn(size, size, dtype=dtype, device=dev)
+                    z = x @ y
+                    sync(torch, dev)
                     peak = 0.0
                     for _ in range(3):
                         t0 = time.perf_counter()
@@ -435,33 +436,34 @@ def torch_probe(device_pref="auto"):
 
             name = platform.machine()
             if kind == "cuda":
-                name = torch.cuda.get_device_name(0)
-                props = torch.cuda.get_device_properties(0)
+                name = torch.cuda.get_device_name(index)
+                props = torch.cuda.get_device_properties(index)
                 mem_gib = round(props.total_memory / 2**30, 1)
             elif kind == "mps":
                 name = f"Apple GPU ({platform.machine()})"
                 mem_gib = None
             else:
-                name = getattr(torch.xpu.get_device_properties(0), "name", "Intel GPU")
+                name = getattr(torch.xpu.get_device_properties(index), "name", "Intel GPU")
                 mem_gib = None
 
             devices.append(
                 {
-                    "vendor": {"cuda": "nvidia", "mps": "apple", "xpu": "intel"}[kind],
+                    "vendor": vendor,
                     "backend": kind,
+                    "runtime_index": index,
                     "count": count,
                     "name": name,
                     "memory_gib": mem_gib,
-                    "memory_type": "unified"
-                    if kind in ("mps", "xpu") or "GB10" in name
-                    else "discrete",
+                    "memory_type": memory_type(vendor, name),
                     "bandwidth_gbs": round(best_bw, 1),
                     "bandwidth_source": "measured",
                     "peak_tflops_bf16": max(best_flops.values())
-                    if best_flops
+                    if best_flops and dtype == torch.bfloat16
                     else None,
+                    "peak_tflops_fp16": max(best_flops.values())
+                    if best_flops and dtype == torch.float16 else None,
                     "gemm_tflops": {f"{k}": v for k, v in best_flops.items()},
-                    "flops_source": "measured" if best_flops else "unknown",
+                    "flops_source": "measured" if best_flops and dtype == torch.bfloat16 else "unknown",
                     "dtype": str(dtype).replace("torch.", ""),
                 }
             )
@@ -472,11 +474,11 @@ def torch_probe(device_pref="auto"):
 
 def sync(torch, dev):
     if dev.type == "cuda":
-        torch.cuda.synchronize()
+        torch.cuda.synchronize(dev)
     elif dev.type == "mps":
         torch.mps.synchronize()
     elif dev.type == "xpu":
-        torch.xpu.synchronize()
+        torch.xpu.synchronize(dev)
 
 
 # ----------------------------------------------------------------------- main
@@ -496,7 +498,30 @@ def topology():
     return out or None
 
 
-def gather(no_bench=False, torch_device="auto"):
+def merge_measurements(devices, measured, notes):
+    for result in measured:
+        matches = [i for i, entry in enumerate(devices)
+                   if entry["vendor"] == result["vendor"]
+                   and (canonical(entry["name"]) == canonical(result["name"])
+                        or result["vendor"] == "apple")]
+        # Runtime visibility can reorder identical cards or expose a partition.
+        # Never attach power, clocks or driver metadata by ordinal alone.
+        reported = devices[matches[0]].get("memory_gib") if len(matches) == 1 else None
+        visible = result.get("memory_gib")
+        same_size = reported and visible and abs(reported - visible) <= max(0.1, reported * 0.01)
+        if len(matches) == 1 and (same_size or result["vendor"] == "apple"):
+            i = matches[0]
+            devices[i].update({k: v for k, v in result.items()
+                               if v is not None and k != "name"})
+        else:
+            same_vendor = any(d["vendor"] == result["vendor"] for d in devices)
+            devices.append(result)
+            if same_vendor:
+                notes.append("Ambiguous device identity. Separate runtime observation "
+                             "may duplicate a management entry. Do not sum memory.")
+
+
+def gather(no_bench=False, torch_device="auto", torch_index=0):
     devices = []
     for fn in (nvidia, rocm, intel, apple):
         try:
@@ -505,16 +530,8 @@ def gather(no_bench=False, torch_device="auto"):
             pass
 
     if not no_bench:
-        measured, notes = torch_probe(torch_device)
-        if measured:
-            # Measured numbers win. Keep vendor metadata where the names match.
-            for m in measured:
-                for d in devices:
-                    if m["name"].split()[0] in d.get("name", ""):
-                        m.setdefault("driver", d.get("driver"))
-                        m.setdefault("power_limit_w", d.get("power_limit_w"))
-                        m.setdefault("compute_capability", d.get("compute_capability"))
-            devices = measured
+        measured, notes = torch_probe(torch_device, torch_index)
+        merge_measurements(devices, measured, notes)
     else:
         notes = ["benchmark disabled"]
 
@@ -547,12 +564,8 @@ def gather(no_bench=False, torch_device="auto"):
             "total_gib": round(du.total / 2**30, 1),
         },
         "notes": notes,
-        "bandwidth_gbs": max((d.get("bandwidth_gbs") or 0) for d in devices)
-        if devices
-        else None,
-        "peak_tflops_bf16": max((d.get("peak_tflops_bf16") or 0) for d in devices)
-        if devices
-        else None,
+        "bandwidth_gbs": devices[0].get("bandwidth_gbs") if len(devices) == 1 else None,
+        "peak_tflops_bf16": devices[0].get("peak_tflops_bf16") if len(devices) == 1 else None,
     }
 
 
@@ -593,13 +606,16 @@ def main():
     ap.add_argument(
         "--json", action="store_true", help="print JSON instead of a summary"
     )
+    ap.add_argument("--torch-index", type=int, default=0, help="visible runtime ordinal to benchmark")
     args = ap.parse_args()
+    if args.torch_index < 0 or (args.torch_index and args.torch_device == "auto"):
+        ap.error("use a non-negative index and specify --torch-device for a nonzero index")
 
-    data = gather(no_bench=args.no_bench, torch_device=args.torch_device)
+    data = gather(no_bench=args.no_bench, torch_device=args.torch_device, torch_index=args.torch_index)
     if args.out:
         with open(args.out, "w") as f:
             json.dump(data, f, indent=2)
-        print(f"wrote {args.out}")
+        print(f"wrote {args.out}", file=sys.stderr)
     if args.json:
         print(json.dumps(data, indent=2))
         return
@@ -615,24 +631,24 @@ def main():
     print(f"Power    {'AC' if ac else 'battery' if ac is False else 'unknown'}")
     if not data["accelerators"]:
         print("GPU      none detected")
-    for d in data["accelerators"]:
+    for i, d in enumerate(data["accelerators"]):
         bw = d.get("bandwidth_gbs")
         fl = d.get("peak_tflops_bf16")
         print(
-            f"GPU      {d.get('name')}  {d.get('memory_gib') or '?'} GiB {d.get('memory_type', '')}  "
+            f"GPU [{i}]  {d.get('name')}  {d.get('memory_gib') or '?'} GiB {d.get('memory_type', '')}  "
             f"{bw or '?'} GB/s ({d.get('bandwidth_source')})  {fl or '?'} TFLOPS BF16 ({d.get('flops_source')})"
         )
     print(f"Disk     {data['disk']['free_gib']} GiB free at {data['disk']['path']}")
     for note in data["notes"]:
         print(f"note     {note}")
-    if data["bandwidth_gbs"]:
+    if data["bandwidth_gbs"] and data["peak_tflops_bf16"]:
         print(
             "\nUse these in ceiling.py: "
             f"--bandwidth {data['bandwidth_gbs']} --peak-tflops {data['peak_tflops_bf16'] or '?'}"
         )
     if ac is False:
         print(
-            "WARNING  on battery: results will be 8-10% slower and are not comparable"
+            "WARNING  on battery: compare only with the same power conditions"
         )
 
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.5.0 - 2026-12-16
+
+- Select a specific accelerator for bandwidth and compute estimates. Preserve
+  mixed inventories, label ROCm correctly and keep FP16 separate from BF16.
+  Multi-device inventories now require an explicit `ceiling.py --device INDEX`.
+- Replay independent arrival schedules. Analyze repeated offered loads offline
+  with `capacity.py`, checking tail latency, goodput, client delay and drain.
+  Track time to visible text and the longest pause per response. Both can be
+  gated separately. Old ledgers remain readable for comparisons. Capacity
+  needs fresh runs.
+- Add a device and profiler guide with consumer, workstation, data center and
+  shared-memory experiments. Cover multi-turn load replay and MoE caching.
+- Publish from the standalone Wynfall repository at the existing URL. Keep
+  the original history, MIT notices and v2.4.0 downloads.
+
 ## 2.4.0 - 2026-12-15
 
 - Bring the installer, Python toolkit and tuning guides to the public fork.

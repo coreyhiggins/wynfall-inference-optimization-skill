@@ -11,6 +11,9 @@ MIT licensed:
 
 Copyright (c) 2026 Sybil Solutions contributors.
 
+The original contribution is recorded in the Git history under 0xSero.
+Corey Higgins maintains the Wynfall version.
+
 Version 2 rebuilds the skill around a wider hardware, model and engine surface,
 adds a cross-platform installer for many agent harnesses, adds hardware probing,
 model inspection, acceptance gates, statistical comparison, richer benchmarking

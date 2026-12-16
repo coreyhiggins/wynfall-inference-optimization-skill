@@ -4,12 +4,12 @@ description: Tune, benchmark or size LLM inference on local devices and clusters
 license: MIT
 metadata:
   requirements: Host profiling needs shell access. Endpoint benchmarks need a compatible server. The bundled harness is Python 3.9+ standard library, plus optional bash or PowerShell wrappers.
-  version: "2.4.0"
-  updated: "2026-12-15"
+  version: "2.5.0"
+  updated: "2026-12-16"
   homepage: https://github.com/coreyhiggins/wynfall-inference-optimization-skill
 ---
 
-# Wynfall inference optimisation: hill-climbing a model server
+# Wynfall Inference Optimization
 
 Start with the user's failing objective. Read `references/workload-guide.md`
 to choose the workload, quality check and first experiment. For a new engine,
@@ -128,18 +128,20 @@ the engine's default config, then begin the loop.
 Never trust a spec sheet, a model card or a previous session's numbers.
 
 ```bash
-python3 scripts/probe.py --out hardware.json        # GPU, VRAM, bandwidth, GEMM, CPU, RAM, disk
+python3 scripts/probe.py --no-bench --out hardware.json  # inventory before synthetic load
 python3 scripts/server_probe.py --base-url http://127.0.0.1:8000 --out server.json
 python3 scripts/model_inspect.py --hf org/model --out model.json   # or --path /models/x, or --gguf model.gguf
 python3 scripts/ceiling.py model.json hardware.json --brief brief.json
 python3 scripts/llamabench.py run --model model.gguf --ngl 99 --fa on   # GGUF with no server yet
 ```
 
-`probe.py` records measured copy bandwidth and a large GEMM, because those two
-numbers decide whether the workload is bandwidth bound or compute bound. It also
-captures the interconnect matrix, which decides TP, EP or PP more than any flag.
-If PyTorch is unavailable it estimates from a device table and marks the estimate
-as such in the output.
+Read `references/hardware.md` before tuning. On an approved idle accelerator,
+rerun `probe.py` without `--no-bench` for copy and GEMM measurements. Match the
+runtime ordinal (`--torch-device cuda --torch-index 0` for CUDA or ROCm) to the
+intended card. For multiple observations pass `--device INDEX` to `ceiling.py`
+using the JSON list position. Verify the device, dtype, measurement source and
+usable GiB budget. Do not combine peaks across devices or count a runtime
+observation as another physical card. Verify the bottleneck with a trace.
 
 `server_probe.py` reads `/v1/models`, engine metadata, `/metrics`, `/get_server_info`
 and `/props` where present, so you learn the engine version, quantisation,
@@ -225,42 +227,37 @@ judgement call made in prose.
     intelligence or carry cost to buy something else. State the spend before
     applying it. See `references/optimisation-ledger.md`.
 
-## 5. The lever ladder
+## 5. Choose the next experiment
 
-Work down the ladder. Cheap and reversible first. Open
+Use the earliest reversible change that addresses the measured bottleneck. Open
 `references/levers.md` for measured evidence per lever, and
 `references/engines.md` for the exact flag names on each engine.
 
-| Level | Lever | Typical payoff | Cost | Skip if |
+| Level | Lever | Check for | Cost | Skip if |
 |---|---|---|---|---|
 | **L0** | Measurement: correct tokens, real prompt lengths, medians, prometheus scrape | prevents false wins | minutes | never |
-| **L1** | Free config: persistent JIT/compile/graph caches, eager weight load, prefix caching on, sane `max_num_seqs`, unique cache dir per build | startup -50-70%, TTFT -90% on cached prefixes | minutes | never |
+| **L1** | Free config: persistent JIT/compile/graph caches, eager weight load, prefix caching on, sane `max_num_seqs`, unique cache dir per build | cold startup and warm-prefix TTFT | minutes | never |
 | **L2** | Memory and KV: KV dtype, page/block size, KV pool sized to N x context, state slots for hybrid models, headroom | concurrency, long context | minutes-hours | the model already fits with headroom and N=1 |
-| **L3** | Batching and scheduling: continuous batching, chunked prefill size, max batched tokens, CUDA graph capture sizes, async scheduling, dual-batch overlap | throughput 20-100% | hours | single user, short prompts |
-| **L4** | Precision: FP8/NVFP4/EXL3/AWQ/GGUF choice, FP8 KV, int8 prefill GEMMs | decode 1.1-2x when bandwidth bound | hours, needs quality gate | hardware lacks native units, or quality budget is zero and format is lossy |
-| **L5** | Speculation: MTP, EAGLE-3, draft model, n-gram, suffix, DFlash/DSpine-class block drafters, self-speculative diffusion; draft length per concurrency; prune the draft vocabulary; GPU sampler | 1.3-2.5x when acceptance is high | hours-days | accepted length below ~2, or bandwidth too low to pay the draft, or concurrency is high |
-| **L6** | Parallelism: TP vs EP vs PP vs DP, wide EP for MoE, disaggregated prefill/decode, topology and NUMA | scales beyond one card | days | model fits on one device |
-| **L7** | Kernels and forks: profile, read the ISA, fix the dominant kernel, scheduler or backend-selection patch | 5-40% when config has plateaued | days-weeks | config levers still move the number |
+| **L3** | Batching and scheduling: continuous batching, chunked prefill size, max batched tokens, CUDA graph capture sizes, async scheduling, dual-batch overlap | goodput and decode stalls | hours | single user, short prompts |
+| **L4** | Precision: FP8/NVFP4/EXL3/AWQ/GGUF choice, FP8 KV, int8 prefill GEMMs | lower memory traffic without accuracy loss | hours, needs quality gate | hardware lacks native units, or quality budget is zero and format is lossy |
+| **L5** | Speculation: MTP, EAGLE-3, draft model, n-gram, suffix, DFlash/DSpine-class block drafters, self-speculative diffusion; draft length per concurrency; prune the draft vocabulary; GPU sampler | net decode speed after draft and verification cost | hours-days | no compatible verifier or insufficient draft memory |
+| **L6** | Parallelism: TP vs EP vs PP vs DP, wide EP for MoE, disaggregated prefill/decode, topology and NUMA | scales beyond one card | days | single device already meets demand and cost targets |
+| **L7** | Kernels and forks: profile, read the ISA, fix the dominant kernel, scheduler or backend-selection patch | lower time in the dominant path | days-weeks | config levers still move the number |
 
-Rules that save the most time:
-
-- **L1 before L5.** Graphs and caching often give the same win as speculation for
-  a fraction of the work.
-- **Profile before L3.** If prefill is 40% GEMM and the GEMM is already at the
-  int8 roofline, tuning the scheduler will not help.
-- **L4 before L5** when the model is bandwidth bound: fewer bytes per weight
-  beats a cleverer draft.
-- **Quantise in risk order:** weights, then activations, then KV cache. KV errors
-  compound into every later token, so finer granularity and a harder gate apply
-  as precision falls.
-- **Speculation is a low-concurrency optimisation.** Published Qwen4 results show
-  it losing at high concurrency once draft and verify cost is charged per stream.
-  Sweep it at your real concurrency, never at the vendor's.
-- **Batch to the knee, not the maximum.** Sweep concurrency against percentile
-  latency for the real length mix and stop just before latency climbs steeply.
-- **Fork late, narrowly, and with proof.** If the profile cannot name the kernel,
-  stage or scheduler rule causing the gap, you are not ready to patch it.
-- **Stop at L2 for a quick win.** Report the remaining opportunity instead.
+- Compare cold starts and warm cache hits separately. Measure miss penalties.
+- Separate queue time from kernel time. If the queue dominates, vary admission
+  and chunk size. If a kernel dominates, confirm dispatch and data movement.
+- Choose weight, activation or KV precision by the bytes and compute at stake.
+  Run retrieval and task checks at the longest context after each lossy change.
+- Compare speculation off and on at both low and peak load. Include draft
+  memory, verification time and accepted tokens per round in the comparison.
+- For serving capacity read `references/capacity.md`. Use `bench.py run` with
+  a matched set of `--arrival-seed` values across offered rates. Run
+  `scripts/capacity.py --label sweep --rates 2,4,8` on the complete ledger,
+  substituting the planned rates. Report the observed bracket, client delay
+  and drain. Never extrapolate an untested maximum.
+- Patch an engine only after a trace identifies the bottleneck and a supported
+  configuration has been tested. Retain a working rollback.
 
 ## 6. Workload recipes
 
@@ -276,6 +273,10 @@ python3 scripts/bench.py run configs/base.json --request-rate 2 --duration 60 --
 
 Use separate ledgers for distinct traffic shapes and a fresh control for each.
 The second command adds a load phase. Scale it to the approved test budget.
+For streaming chat, check `open_loop.ttfo_p95_ms` for the first visible answer
+and `open_loop.max_gap_p99_ms` for pauses. Inspect sample coverage. Add
+`ttfo_ms` or `max_gap_ms` to `slo` when those limits matter. See
+`references/capacity.md` before interpreting single-chunk or buffered streams.
 
 
 Pick the row that matches the user's traffic. The primary metric changes what
@@ -454,6 +455,7 @@ Record a host profile before tuning either class. See
 | `references/engines.md` | you need exact flags, metrics or bench tools per engine |
 | `references/hardware.md` | the target is NVIDIA, AMD, Intel, Apple, CPU or multi-node |
 | `references/quantization.md` | choosing a weight or KV format, or judging a quality trade |
+| `references/capacity.md` | bracketing offered load with repeated arrival schedules and latency gates |
 | `references/serving.md` | workload shape, SLO, goodput, cost per token, capacity |
 | `references/gotchas.md` | a trap is suspected in an engine or a device |
 | `references/playbooks.md` | a time-boxed recipe for a common machine and workload |

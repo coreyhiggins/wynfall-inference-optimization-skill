@@ -19,6 +19,7 @@ regress by more than --max-regression on any gated metric.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import math
 import random
@@ -28,6 +29,7 @@ import sys
 LOWER_IS_BETTER = (
     "ttft",
     "ttfo",
+    "max_gap",
     "startup",
     "mem_peak",
     "power",
@@ -37,6 +39,8 @@ LOWER_IS_BETTER = (
     "queue",
 )
 LOAD_METRICS = (
+    "ttfo_p50_ms", "ttfo_p95_ms", "ttfo_p99_ms",
+    "max_gap_p50_ms", "max_gap_p95_ms", "max_gap_p99_ms",
     "goodput_rps", "success_rate", "latency_p50_ms", "latency_p95_ms", "latency_p99_ms",
     "ttft_p50_ms", "ttft_p95_ms", "ttft_p99_ms", "tpot_p50_ms", "tpot_p95_ms", "tpot_p99_ms",
 )
@@ -67,7 +71,16 @@ def load(path):
                 row = json.loads(line)
                 if not isinstance(row, dict) or not row.get("name"):
                     raise ValueError("missing run name")
-                for key, value in (row.get("open_loop") or {}).items():
+                load_data = row.get("open_loop") or {}
+                if not isinstance(load_data, dict):
+                    raise ValueError("expected an open_loop object")
+                if "arrival_seed" in load_data and type(load_data["arrival_seed"]) is not int:
+                    raise ValueError("expected an integer arrival_seed")
+                for key, value in load_data.items():
+                    if key.startswith(("max_gap_", "ttfo_")):
+                        prefix = key.split("_p")[0]
+                        if load_data.get(prefix + "_samples") != load_data.get("requests") or value is None:
+                            continue
                     if key in LOAD_METRICS:
                         row["open_loop." + key] = value
                 rows.append(row)
@@ -163,12 +176,18 @@ def compare(
     for key in sorted(required.difference(metrics)):
         errors.append(f"missing or unsupported target: {key}")
 
+    def schedules(group):
+        return Counter((r.get("open_loop") or {}).get("arrival_seed") for r in group)
+
     results = []
     for control in dict.fromkeys(controls):
         control_rows = [r for r in selected if r["name"] == control]
         if min(len(cand_rows), len(control_rows)) < MIN_RUNS:
             errors.append(f"{candidate} vs {control}: need {MIN_RUNS} independent runs each")
             continue
+        if schedules(cand_rows) != schedules(control_rows) and any(
+                "arrival_seed" in (r.get("open_loop") or {}) for r in cand_rows + control_rows):
+            errors.append(f"{control}: unmatched arrival schedules")
         for key in metrics:
             a = numeric(cand_rows, key)
             b = numeric(control_rows, key)

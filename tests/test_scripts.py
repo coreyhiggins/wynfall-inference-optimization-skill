@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import patch
 import os
 import shutil
 import struct
@@ -475,6 +476,8 @@ class HarnessTests(unittest.TestCase):
         self.assertTrue(check(rows, 0, "open_loop.ttft_p99_ms")["accept"])
         self.assertTrue(check(rows, target="open_loop.goodput_rps,missing")["errors"])
         self.assertTrue(check(rows[:3])["errors"])
+        with patch.dict(rows[0]["open_loop"], arrival_seed=70):
+            self.assertIn("unmatched arrival schedules", str(check(rows)["errors"]))
         self.assertTrue(check(rows[:-1])["errors"])
         self.assertTrue(check(rows + [dict(rows[1], ok=False)])["errors"])
         rows[1]["open_loop"]["slo"]["ttft_ms"] = 501
@@ -495,17 +498,39 @@ class HarnessTests(unittest.TestCase):
         with open(os.path.join(self.tmp, "configs", "prompts.json"), "w") as f:
             json.dump(["Write a haiku about test-123."], f)
         with tempfile.TemporaryDirectory() as work:
-            run("bench.py", "run", config, "--request-rate", "1", "--duration", "0.04", cwd=work)
+            run("bench.py", "run", config, "--request-rate", "1", "--duration", "0.04", "--arrival-seed", "73", cwd=work)
             with open(os.path.join(work, "ledger.jsonl")) as f:
                 data = json.load(f)
             self.assertNotIn("test-123", str(data))
             self.assertEqual(data["tags"], ["agent"])
             self.assertTrue(data["request_profile"])
+            self.assertTrue(data["config_profile"])
             load = data["open_loop"]
+            self.assertEqual(load["arrival_seed"], 73)
+            self.assertEqual(load["ttfo_samples"], load["requests"])
+            self.assertEqual(load["max_gap_samples"], load["requests"])
+            self.assertGreater(load["max_gap_p95_ms"], 0)
+            self.assertGreaterEqual(load["ttfo_p99_ms"] + 0.1, load["ttft_p99_ms"])
             self.assertEqual(load["requests"], load["good_requests"])
             self.assertGreaterEqual(load["elapsed_s"], load["duration_s"])
             self.assertGreater(load["ttft_p99_ms"], 0)
             self.assertAlmostEqual(load["goodput_rps"], load["good_requests"] / load["elapsed_s"], delta=0.05)
+
+    def test_visible_output_limits(self):
+        sys.path.insert(0, SCRIPTS)
+        import bench
+        cfg = {"model": "mock", "base_url": self.base, "slo": {"max_gap_ms": 0.001}}
+        for prompt, missing in (("Tell a story", False), ("READY", True)):
+            flags = []
+            data = bench.open_loop(bench.Server(cfg), cfg, "chat", [prompt], 1, 0.01, flags)
+            self.assertEqual(data["good_requests"], 0)
+            self.assertEqual("MISSING_MAX_GAP" in flags, missing)
+            self.assertIn("SLO_MISS", flags)
+        cfg["slo"] = {"ttfo_ms": 0.001}
+        flags = []
+        data = bench.open_loop(bench.Server(cfg), cfg, "chat", ["bat and a ball"], 1, 0.01, flags)
+        self.assertGreater(data["ttfo_p95_ms"], data["ttft_p95_ms"])
+        self.assertEqual(data["good_requests"], 0)
 
     def test_speculation_uses_interval_and_rounds(self):
         sys.path.insert(0, SCRIPTS)
@@ -626,6 +651,128 @@ class ProbeTests(unittest.TestCase):
         self.assertIn("os", data)
         self.assertIn("cpu", data)
         self.assertIsInstance(data["accelerators"], list)
+
+
+    def test_ambiguous_and_unknown_devices(self):
+        sys.path.insert(0, SCRIPTS)
+        import probe
+        for name in ("GeForce RTX 4090 Laptop GPU", "GB200", "A100", "Apple M4 Max"):
+            self.assertEqual(probe.estimate(name), (None, None, None))
+        self.assertEqual(probe.memory_type("intel", "Intel Arc B580 Graphics"), "discrete")
+        self.assertEqual(probe.memory_type("intel", "Intel GPU"), "unknown")
+        with patch.object(probe, "which", return_value=True), patch.object(
+                probe, "run", return_value='{"card0":{"VRAM Total Used Memory (B)":123}}'):
+            self.assertIsNone(probe.rocm()[0]["memory_gib"])
+        devices = [dict(name="NVIDIA X", vendor="nvidia", index=i) for i in range(2)]
+        notes = []
+        probe.merge_measurements(devices, [dict(name="NVIDIA X", vendor="nvidia",
+                                                runtime_index=0, bandwidth_gbs=100)], notes)
+        self.assertEqual(len(devices), 3)
+        self.assertNotIn("index", devices[2])
+        self.assertTrue(notes)
+
+    def test_partition_is_not_full_board(self):
+        sys.path.insert(0, SCRIPTS)
+        import probe
+        devices = [dict(name="NVIDIA H100", vendor="nvidia", memory_gib=80, power_limit_w=700)]
+        notes = []
+        probe.merge_measurements(devices, [dict(name="H100", vendor="nvidia", memory_gib=10)], notes)
+        self.assertEqual(len(devices), 2)
+        self.assertNotIn("power_limit_w", devices[1])
+        self.assertTrue(notes)
+        with patch.object(probe, "which", return_value=True), patch.object(
+                probe, "run", side_effect=["", "0, NVIDIA GeForce RTX 3090, 24576, 100, 500"]):
+            self.assertEqual(probe.nvidia()[0]["memory_gib"], 24)
+
+    def test_mixed_gpu_never_combines_maxima(self):
+        with tempfile.TemporaryDirectory() as work:
+            model = Path(work, "model.json")
+            model.write_text(json.dumps(dict(dense_gb=5, active_params_b=3,
+                                             peak_tflops=555, cap_gib=90, kv_bytes_per_token=8)))
+            hw = Path(work, "hw.json")
+            hw.write_text(json.dumps(dict(bandwidth_gbs=900, peak_tflops_bf16=123,
+                accelerators=[dict(name="fast copy", bandwidth_gbs=900, peak_tflops_fp16=55),
+                              dict(name="fast GEMM", bandwidth_gbs=12, peak_tflops_bf16=123)])))
+            for options in ([], ["--device", "-1"], ["--device", "2"]):
+                self.assertIn("--device", run("ceiling.py", model, hw, *options, expect=1).stderr)
+            for index, bw, peak in (("0", 900, None), ("1", 12, 123)):
+                result = json.loads(run("ceiling.py", model, hw, "--device", index, "--json").stdout)
+                inputs = result["assumptions"]
+                self.assertEqual(inputs["bandwidth_gbs"], bw)
+                self.assertEqual(inputs["peak_tflops"], peak)
+                self.assertIsNone(inputs["memory_cap_gib"])
+                self.assertEqual(inputs["device"]["index"], int(index))
+
+
+class CapacityTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.ledger = Path(tmp.name, "runs.jsonl")
+        self.rows = []
+        for rate in (2, 4, 8):
+            for seed in range(3):
+                data = dict(request_rate=rate, duration_s=100, elapsed_s=102,
+                            requests=rate * 100, good_requests=rate * 99, arrival_seed=seed,
+                            slo=dict(ttft_ms=500, tpot_ms=50), ttft_p95_ms=300, tpot_p95_ms=30,
+                            ttft_p99_ms=400, tpot_p99_ms=40, client_delay_p95_ms=1)
+                self.rows.append(dict(name="trial", schema=3, model="example", tags=[],
+                                      config="trial.json", base_url="local", workload="chat",
+                                      request_profile="abc", config_profile="stable", ok=True, flags=[], open_loop=data))
+
+    def check_sweep(self, *extra, expect=0):
+        self.ledger.write_text("".join(json.dumps(r) + "\n" for r in self.rows))
+        return run("capacity.py", "--label", "trial", "--rates", "8,2,4",
+                   "--ledger", self.ledger, *extra, expect=expect)
+
+    def test_bracket_and_lower_bound(self):
+        self.assertEqual(json.loads(self.check_sweep().stdout)["status"], "lower_bound")
+        self.rows[-1]["open_loop"]["ttft_p99_ms"] = 501
+        result = json.loads(self.check_sweep("--tail", "99").stdout)
+        self.assertEqual(result["highest_passing_rps"], 4)
+        self.assertEqual(result["first_miss_rps"], 8)
+        self.assertEqual(result["points"][0]["median_goodput_rps"], round(198 / 102, 4))
+        self.rows[-1].update(ok=False, flags=["SLO_MISS"])
+        self.assertEqual(json.loads(self.check_sweep().stdout)["status"], "bracketed")
+
+    def test_visible_gap_gate_and_missing_samples(self):
+        for row in self.rows:
+            data = row["open_loop"]
+            data["slo"]["max_gap_ms"] = 100
+            data.update(max_gap_samples=data["requests"], max_gap_p95_ms=20)
+        self.rows[-1]["open_loop"]["max_gap_p95_ms"] = 120
+        result = json.loads(self.check_sweep().stdout)
+        self.assertEqual(result["highest_passing_rps"], 4)
+        self.assertIn("max_gap", result["points"][-1]["reasons"])
+        self.rows[-1]["open_loop"]["max_gap_samples"] -= 1
+        self.assertEqual(json.loads(self.check_sweep(expect=2).stdout)["status"], "inconclusive")
+
+    def test_drain_and_reversal(self):
+        self.rows[0]["open_loop"]["elapsed_s"] = 130
+        result = json.loads(self.check_sweep(expect=2).stdout)
+        self.assertTrue(result["non_monotonic"])
+        self.assertIsNone(result["highest_passing_rps"])
+        self.assertIn("slow drain", result["points"][0]["reasons"])
+
+    def test_invalid_load_never_certifies_capacity(self):
+        for change in (dict(requests=1000), dict(arrival_seed=1), dict(arrival_seed=7),
+                       dict(client_delay_p95_ms=26), dict(requests=0, good_requests=0)):
+            with patch.dict(self.rows[0]["open_loop"], change):
+                result = json.loads(self.check_sweep(expect=2).stdout)
+                self.assertIsNone(result["highest_passing_rps"])
+        self.rows[-1].update(ok=False, flags=["CLIENT_SATURATED"])
+        self.assertEqual(json.loads(self.check_sweep(expect=2).stdout)["status"], "inconclusive")
+        self.rows = self.rows[:6]
+        self.assertEqual(json.loads(self.check_sweep(expect=2).stdout)["status"], "inconclusive")
+
+    def test_mixed_and_malformed_rows(self):
+        for change in (dict(request_profile="different"), dict(config_profile="edited"),
+                       dict(model="different"), dict(open_loop=None)):
+            with patch.dict(self.rows[0], change):
+                self.assertIn("error:", self.check_sweep(expect=2).stderr)
+        for change in (dict(good_requests=201), dict(ttft_p95_ms=float("nan")), dict(slo={})):
+            with patch.dict(self.rows[0]["open_loop"], change):
+                self.assertIn("error:", self.check_sweep(expect=2).stderr)
 
 
 class LlamaBenchParseTests(unittest.TestCase):

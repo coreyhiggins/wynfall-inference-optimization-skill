@@ -51,15 +51,26 @@ def gib(value):
 
 def normalise(model, hardware, brief, args):
     m = {}
+    devices = hardware.get("accelerators", [])
+    if len(devices) > 1 and args.device is None:
+        sys.exit("multiple accelerator observations: select one with --device INDEX")
+    index = args.device if args.device is not None else 0
+    if args.device is not None and not 0 <= index < len(devices):
+        sys.exit("--device is outside the hardware.json accelerators list")
+    if devices:
+        hardware = devices[index]
+        m["device"] = {"index": index, "name": hardware.get("name"),
+                       "bandwidth_source": "override" if args.bandwidth else hardware.get("bandwidth_source"),
+                       "flops_source": "override" if args.peak_tflops else hardware.get("flops_source")}
     m["bandwidth_gbs"] = (
         args.bandwidth
         or pick(hardware, "bandwidth_gbs")
-        or pick(model, "bandwidth_gbs")
+        or (None if devices else pick(model, "bandwidth_gbs"))
     )
     m["peak_tflops"] = (
         args.peak_tflops
         or pick(hardware, "peak_tflops_bf16", "peak_tflops")
-        or pick(model, "peak_tflops")
+        or (None if devices else pick(model, "peak_tflops"))
     )
     m["bw_efficiency"] = (args.bw_efficiency if args.bw_efficiency is not None
                           else pick(model, "bw_efficiency", default=0.85))
@@ -115,7 +126,7 @@ def normalise(model, hardware, brief, args):
     m["cap_gib"] = (
         args.cap_gib
         or pick(brief, "memory_cap_gib")
-        or pick(model, "cap_gib", default=0)
+        or (0 if devices else pick(model, "cap_gib", default=0))
     )
     m["runtime_gib"] = (args.runtime_gib if args.runtime_gib is not None
                         else pick(model, "runtime_gib", default=2.0))
@@ -222,6 +233,7 @@ def run(m, as_json=False):
         "schema": SCHEMA,
         "model": m["name"],
         "assumptions": {
+            "device": m.get("device"),
             "bandwidth_gbs": m["bandwidth_gbs"],
             "bandwidth_efficiency": m["bw_efficiency"],
             "peak_tflops": m["peak_tflops"],
@@ -328,6 +340,8 @@ def run(m, as_json=False):
         print(json.dumps(out, indent=2))
         return out
 
+    if m.get("device"):
+        print(f"device       [{m['device']['index']}] {m['device']['name']}")
     print(f"model        {m['name']}")
     print(
         f"assumptions  BW {fmt(m['bandwidth_gbs'])} GB/s x {m['bw_efficiency']:.2f}, "
@@ -406,6 +420,7 @@ def main():
     )
     ap.add_argument("model")
     ap.add_argument("hardware", nargs="?")
+    ap.add_argument("--device", type=int, help="zero-based position in hardware.json accelerators")
     ap.add_argument("--brief")
     ap.add_argument("--bandwidth", type=float, help="measured GB/s")
     ap.add_argument("--peak-tflops", type=float, help="measured BF16/FP16 TFLOPS")

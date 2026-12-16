@@ -1,13 +1,17 @@
 # Wynfall Inference Optimization
 
-Find the fastest configuration that still passes your workload. This agent skill and benchmark toolkit measures how long users wait, how much traffic a server can sustain, and what happens to quality and context as you tune it.
+**A performance engineering skill for coding agents.** Find out why a model is slow, test the smallest change that could fix it, and keep the result only if quality, context and latency still hold.
 
-[Install](#install) · [First benchmark](#first-benchmark) · [Workload guide](skills/wynfall-inference-opt/references/workload-guide.md) · [December research](skills/wynfall-inference-opt/references/research-2026-12-15.md) · [Changelog](CHANGELOG.md)
+[Install](#install) · [First benchmark](#first-benchmark) · [GPU field guide](skills/wynfall-inference-opt/references/hardware.md) · [Capacity tests](#how-much-traffic-can-i-serve) · [Research](skills/wynfall-inference-opt/references/research-2026-12-15.md) · [Releases](https://github.com/coreyhiggins/wynfall-inference-optimization-skill/releases)
+
+> My model fits on one GPU. Why does splitting it across two make chat slower? Compare the split with two replicas at the same traffic and answer quality.
+
+Wynfall gives your agent a way to investigate that question. It inventories the machine, estimates what fits, measures the running server and compares repeated trials. You get the evidence for each change and a way back to the baseline.
 
 | Your goal | Start here | What to measure |
 |---|---|---|
 | Faster chat | [Hardware and memory](skills/wynfall-inference-opt/references/hardware.md) | First visible answer, sustained decode, peak memory |
-| More concurrent users | [Serving](skills/wynfall-inference-opt/references/serving.md) | Requests per second meeting both latency limits at peak load |
+| More concurrent users | [Load sweep](skills/wynfall-inference-opt/references/capacity.md) | Requests per second meeting your latency limits at peak load |
 | Faster coding agents | [Workload guide](skills/wynfall-inference-opt/references/workload-guide.md) | Correct tool turns per minute, cold and cached sessions |
 | A model that fits | [Capacity math](skills/wynfall-inference-opt/references/ceilings.md) | Per-device headroom and simultaneous retrieval near the context limit |
 | A better engine or quant | [Engines](skills/wynfall-inference-opt/references/engines.md) · [Quantization](skills/wynfall-inference-opt/references/quantization.md) | Time per correct task, actual kernel, precision and cost |
@@ -124,13 +128,35 @@ python3 skills/wynfall-inference-opt/scripts/gate.py --config candidate.json --c
 
 Scale these examples to the approved budget. For capacity, sweep rates and compare `open_loop.goodput_rps` at matched loads. For solo speed target `c1_decode`. The comparison rejects missing targets, failed runs, incompatible request profiles and regressions beyond the configured band. Exit 2 means investigate. A win still needs task evaluation, memory verification and a sustained soak. [How to interpret the results](skills/wynfall-inference-opt/references/workload-guide.md#read-the-bundled-results).
 
+## How much traffic can I serve?
+
+Suppose every run at 2 and 4 requests/s stays within the latency budget, but 8 misses it. **4 requests/s passed. Test 6 next.** This example illustrates the decision. Your hardware and traffic determine the numbers.
+
+Follow the [sweep guide](skills/wynfall-inference-opt/references/capacity.md) to collect runs. Freeze one config, use different `--arrival-seed` values for repeats and reuse that set at each rate. Analyze the complete ledger offline.
+
+```sh
+python3 skills/wynfall-inference-opt/scripts/capacity.py --ledger ledger.jsonl --label sweep --rates 2,4,8
+```
+
+The result includes actual arrivals, useful requests per second, worst per-run tail latency, client delay and time to finish outstanding work. Missing rates, an overloaded client or a pass above a miss make the sweep inconclusive. Confirm any candidate with sustained traffic and a task-quality check.
+
+**Fast tokens can still feel slow.** For chat, [set limits on visible output and pauses](skills/wynfall-inference-opt/references/capacity.md#visible-output-and-pauses). The benchmark distinguishes the first reasoning token from the first visible text and measures the longest gap between visible chunks in each response.
+
+## Which GPU is the bottleneck?
+
+```sh
+python3 skills/wynfall-inference-opt/scripts/probe.py --no-bench --out inventory.json
+```
+
+Start here for a read-only inventory. Follow the [GPU field guide](skills/wynfall-inference-opt/references/hardware.md) to measure a selected device, check memory headroom and isolate compute, memory, transfer or queuing time. On mixed machines `ceiling.py --device INDEX` uses one observation at a time. Leave unknowns blank until you can measure them.
+
 ## Coverage and limits
 
 The guides cover dense and mixture-of-experts transformers, MLA, hybrid and sparse attention, multimodal inputs, local and distributed serving. They include NVIDIA, AMD, Intel, Apple silicon, CPU, unified memory and multi-node trade-offs. Engine notes cover vLLM, SGLang, TensorRT-LLM, llama.cpp, MLX, ExLlamaV3/TabbyAPI, LMDeploy, MLC and Ollama. Verify support on the installed build.
 
 - [Scripts](skills/wynfall-inference-opt/scripts) include host and server probes, safetensors and GGUF inspection, a `llama-bench` wrapper, streaming benchmarks, acceptance checks, comparison and reporting.
 - [Native runner guidance](skills/wynfall-inference-opt/references/workload-guide.md#when-chat-tokens-are-the-wrong-unit) covers embeddings, rerankers, speech, diffusion, classifiers and TPU workloads. These need their own runners and quality metrics.
-- [Research through Dec 15, 2026](skills/wynfall-inference-opt/references/research-2026-12-15.md) links release notes, lab results and papers to experiments. Earlier snapshots cover [methods](docs/METHODS-2026-11.md) and [models](docs/MODELS-DEC-2026.md).
+- [Research through Dec 16, 2026](skills/wynfall-inference-opt/references/research-2026-12-15.md) turns release notes, lab results and arXiv papers into experiments. Earlier snapshots cover [methods](docs/METHODS-2026-11.md) and [models](docs/MODELS-DEC-2026.md).
 
 ## Verify a checkout
 
@@ -141,6 +167,6 @@ python3 tests/test_scripts.py
 
 Tests use temporary install roots, generated checkpoints and a loopback mock server. Measure hardware performance on the target host.
 
-## License
+## Maintainer and license
 
-[MIT](LICENSE). Based on [inference-optimisation-skill](https://github.com/sybil-solutions/inference-optimisation-skill) by Sybil Solutions contributors. See [NOTICE](NOTICE) for attribution.
+Maintained by [Corey Higgins](https://github.com/coreyhiggins) at Wynfall Studios. [MIT license](LICENSE) · [Attribution](NOTICE)

@@ -1,24 +1,26 @@
 # Computing theoretical ceilings
 
-A ceiling is the fastest a metric can possibly be on this machine, given the
-bytes it must move and the FLOPs it must do. Without one you cannot tell 53 tok/s
-from good or bad, or whether a user's target is possible at all.
+A ceiling estimates performance under explicit assumptions about bytes moved,
+operations performed and efficiency. A measured result above the estimate is a
+reason to recheck those assumptions, cache reuse and the token counts.
 
-Measure the hardware; never use the spec sheet.
+Use the [GPU field guide](hardware.md) to select the device and precision.
+Record whether each input came from a measurement, a specification or a guess.
 
-- **Bandwidth**: a large device-to-device copy, at least 1 GiB, repeated, take
-  the best. `probe.py` does this with PyTorch when it is available.
-- **Compute**: a large square BF16/FP16 GEMM at 4096 and 8192, take the larger
-  as the sustained number. The gap between them is thermal and clock behaviour.
-- **Effective** numbers are lower than peak. Use the ranges below and say which
-  you used.
+- **Bandwidth.** The PyTorch probe repeatedly copies 512 MiB on one device.
+  The read and write together account for 1 GiB of traffic per copy.
+- **Compute.** The probe measures square GEMMs at 4096 and 8192. The best
+  result is a short-run reference. Check sustained performance with real
+  shapes and the deployed dtype. FP16 results are recorded separately.
+- **Efficiency.** Use the following starting assumptions for a sensitivity
+  analysis. Replace them with observations once the target is available.
 
 | Quantity | Practical value |
 |---|---|
 | Decode bandwidth efficiency | 0.60-0.90 of measured copy bandwidth |
 | Prefill MFU, dense | 0.40-0.60 of measured BF16/FP16 peak |
 | Prefill MFU, MoE at small batch | 0.15-0.35, because expert GEMMs have few rows |
-| Prefill MFU with FP8/INT8 tensor cores | multiply peak by 2 only where the kernel really uses them |
+| Prefill with FP8/INT8 tensor cores | measure the selected kernel, including conversion and scaling costs |
 | Attention kernel efficiency | 0.4-0.7 of the GEMM roofline at long context |
 
 ## 1. Decode is a bandwidth problem

@@ -57,6 +57,7 @@ test("skill payload has valid frontmatter and required references", () => {
   for (const script of [
     "bench.py",
     "ceiling.py",
+    "capacity.py",
     "compare.py",
     "gate.py",
     "model_inspect.py",

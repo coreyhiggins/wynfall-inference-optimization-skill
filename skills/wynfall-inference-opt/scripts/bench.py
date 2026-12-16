@@ -184,7 +184,7 @@ class Server:
         t_first = None
         chunks = []
         visible = []
-        first_visible = None
+        first_visible = last_visible = max_gap = None
         usage = {}
         finish = None
         with urllib.request.urlopen(req, timeout=self.timeout) as r:
@@ -213,8 +213,12 @@ class Server:
                         if t_first is None:
                             t_first = time.perf_counter()
                         if piece:
+                            now = time.perf_counter()
                             if first_visible is None:
-                                first_visible = time.perf_counter()
+                                first_visible = now
+                            if last_visible is not None:
+                                max_gap = max(max_gap or 0.0, now - last_visible)
+                            last_visible = now
                             visible.append(piece)
                         chunks.append(reasoning + piece)
         t_end = time.perf_counter()
@@ -232,6 +236,7 @@ class Server:
             "ttft": t_first - t0,
             "ttfo": first_visible - t0 if first_visible is not None else None,
             "visible": "".join(visible),
+            "max_gap": max_gap,
             "decode": decode,
             "completion_tokens": ct,
             "prompt_tokens": pt,
@@ -468,6 +473,14 @@ def build_messages(workload, prompt, cfg):
 def run_config(path, args):
     with open(path, encoding="utf-8-sig") as f:
         cfg = json.load(f)
+    if args.request_rate and "slo" in cfg:
+        slo = cfg["slo"]
+        if (not isinstance(slo, dict) or set(slo) - {"ttft_ms", "tpot_ms", "ttfo_ms", "max_gap_ms"}
+                or any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0
+                       for v in slo.values())):
+            sys.exit("slo accepts positive finite ttft_ms, tpot_ms, ttfo_ms and max_gap_ms")
+    if args.request_rate and args.arrival_seed is None and type(cfg.get("seed", 1)) is not int:
+        sys.exit("set an integer seed or pass --arrival-seed for the load phase")
     name = args.label or cfg.get("name") or os.path.splitext(os.path.basename(path))[0]
     workload = args.workload or cfg.get("workload", "chat")
     if workload not in PANELS:
@@ -506,6 +519,7 @@ def run_config(path, args):
         "name": name,
         "time": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "config": os.path.abspath(path),
+        "config_profile": hash_texts([json.dumps(cfg, sort_keys=True)]),
         "workload": workload,
         "reps": reps,
         "base_url": srv.base,
@@ -708,7 +722,8 @@ def run_config(path, args):
         # ------------------------------------------------------ open loop
         if args.request_rate and args.duration:
             res["open_loop"] = open_loop(
-                srv, cfg, workload, panel, args.request_rate, args.duration, flags
+                srv, cfg, workload, panel, args.request_rate, args.duration, flags,
+                arrival_seed=args.arrival_seed,
             )
 
         # -------------------------------------------------------- metrics
@@ -721,7 +736,7 @@ def run_config(path, args):
     return finish(res, flags, mem, power)
 
 
-def open_loop(srv, cfg, workload, panel, rate, duration, flags):
+def open_loop(srv, cfg, workload, panel, rate, duration, flags, arrival_seed=None):
     slo = {"ttft_ms": 2000, "tpot_ms": 80, **cfg.get("slo", {})}
     ttft_slo = slo.get("ttft_ms", 2000) / 1000.0
     tpot_slo = slo.get("tpot_ms", 80) / 1000.0
@@ -730,7 +745,9 @@ def open_loop(srv, cfg, workload, panel, rate, duration, flags):
     lock = threading.Lock()
     start = time.perf_counter()
     stop_at = start + duration
-    rng = random.Random(cfg.get("seed", 1))
+    if arrival_seed is None:
+        arrival_seed = cfg.get("seed", 1)
+    rng = random.Random(arrival_seed)
     idx = 0
 
     slots = threading.BoundedSemaphore(max_workers * 2)
@@ -746,9 +763,16 @@ def open_loop(srv, cfg, workload, panel, rate, duration, flags):
                   and r["ttft"] + delay <= ttft_slo and not looping(r["text"])
                   and r["finish"] in (("stop",) if cfg.get("expect_stop") else ("stop", "length")))
             tpot = (r["wall"] - r["ttft"]) / max(1, (r["completion_tokens"] or 1) - 1)
-            if ok and tpot > tpot_slo:
+            ttfo = r["ttfo"] + delay if r["ttfo"] is not None else None
+            gap = r["max_gap"]
+            if tpot > tpot_slo:
                 ok = False
+            for key, value in (("ttfo_ms", ttfo), ("max_gap_ms", gap)):
+                if key in slo and (value is None or value * 1000 > slo[key]):
+                    ok = False
             rec = {
+                "ttfo": ttfo,
+                "max_gap": gap,
                 "ttft": r["ttft"] + delay,
                 "delay": delay,
                 "estimated": r["estimated"],
@@ -788,11 +812,21 @@ def open_loop(srv, cfg, workload, panel, rate, duration, flags):
     ok_results = [r for r in results if r["ok"]]
     lat = [r["wall"] for r in results if r["wall"]]
     ttfts = [r["ttft"] for r in results if r["ttft"]]
-    tpots = [r["tpot"] for r in results if r["tpot"]]
+    tpots = [r["tpot"] for r in results if r["tpot"] is not None]
+    output_metrics = {}
+    for key in ("ttfo", "max_gap"):
+        values = [r[key] for r in results if r.get(key) is not None]
+        output_metrics[key + "_samples"] = len(values)
+        if key + "_ms" in slo and len(values) != len(results):
+            flags.append("MISSING_" + key.upper())
+        for q in (50, 95, 99):
+            output_metrics[f"{key}_p{q}_ms"] = round(pct(values, q / 100) * 1000, 2) if values else None
     if results and len(ok_results) < 0.95 * len(results):
         flags.append("SLO_MISS")
     return {
+        **output_metrics,
         "request_rate": rate,
+        "arrival_seed": arrival_seed,
         "duration_s": duration,
         "requests": len(results),
         "elapsed_s": round(elapsed, 4),
@@ -960,6 +994,7 @@ def main():
     pr.add_argument("--concurrency", type=lambda s: [int(x) for x in s.split(",")])
     pr.add_argument("--workload", choices=sorted(PANELS))
     pr.add_argument("--request-rate", type=float)
+    pr.add_argument("--arrival-seed", type=int, help="Poisson arrival schedule only")
     pr.add_argument("--duration", type=float, default=60)
     pr.add_argument("--label")
     pr.add_argument("--tags")
@@ -980,6 +1015,8 @@ def main():
         data = Server(cfg).metrics()
         print(json.dumps(data or {"available": False}, indent=2))
     elif args.cmd == "run":
+        if args.arrival_seed is not None and args.request_rate is None:
+            pr.error("--arrival-seed requires --request-rate")
         if args.request_rate is not None and not all(
             math.isfinite(x) and x > 0 for x in (args.request_rate, args.duration)
         ):

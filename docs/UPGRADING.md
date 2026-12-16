@@ -1,4 +1,4 @@
-# Upgrade to 2.4.0
+# Upgrade to 2.5.0
 
 The public package keeps the skill ID `wynfall-inference-opt`. It reads the same
 installer manifest as previous managed versions. GitHub supplies the package
@@ -40,6 +40,17 @@ scripts that referenced `skills/inference-optimisation` to use
 `skills/wynfall-inference-opt`.
 
 ## Benchmark compatibility
+
+The repository is now standalone at the same URL. Existing Git remotes and
+managed installations can keep their paths. On a multi-GPU machine, regenerate
+the inventory and select an observation with `ceiling.py --device INDEX`.
+The index is the position in `accelerators`. Check the name and memory budget.
+
+For load sweeps, create a fresh ledger with distinct `--arrival-seed` values
+and one unchanged config. The [capacity guide](../skills/wynfall-inference-opt/references/capacity.md)
+explains new fields and optional visibility limits. Use `ttft_ms`, `tpot_ms`,
+`ttfo_ms` and `max_gap_ms` for load SLOs. The CLI rejects unknown keys to
+prevent accidental runs without the intended limits.
 
 Keep old ledgers for historical reports. Start a fresh ledger for new trials.
 Schema 3 records the request profile, first visible output and open-loop

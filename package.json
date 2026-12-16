@@ -1,6 +1,6 @@
 {
   "name": "wynfall-inference-opt",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "Measure and tune LLM inference across engines with workload-specific benchmarks, quality gates and an agent skill installer.",
   "type": "module",
   "bin": {
